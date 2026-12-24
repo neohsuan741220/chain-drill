@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#05060d" />
+    <title>Chain Drill</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <div id="stage"></div>
+      <div id="hud">
+        <header class="top-bar">
+          <div class="brand">
+            <div class="title">CHAIN DRILL</div>
+            <div class="hook">Drop one drill. Crack the core.</div>
+          </div>
+          <div class="top-actions">
+            <button type="button" id="seed-btn" class="chip" aria-label="Cycle planet seed">
+              SEED <span id="seed-val">1</span>
+            </button>
+            <button type="button" id="mute-btn" class="chip" aria-pressed="false">SOUND ON</button>
+          </div>
+        </header>
+
+        <div class="stats" id="stats">
+          <div class="stat"><span class="k">MINERALS</span><span class="v" id="stat-minerals">0</span></div>
+          <div class="stat"><span class="k">CHAIN</span><span class="v" id="stat-chain">0</span></div>
+          <div class="stat"><span class="k">DEPTH</span><span class="v" id="stat-depth">0%</span></div>
+          <div class="stat"><span class="k">ENERGY</span><span class="v" id="stat-energy">100</span></div>
+        </div>
+
+        <div class="hint" id="hint">Move to aim · Tap to drop</div>
+        <div class="combo" id="combo" hidden></div>
+
+        <div class="legend" id="legend">
+          <span class="lg blast">BLAST</span>
+          <span class="lg split">SPLIT</span>
+          <span class="lg boost">BOOST</span>
+        </div>
+
+        <div class="summary" id="summary" hidden>
+          <div class="panel">
+            <div class="panel-kicker" id="sum-kicker">RUN COMPLETE</div>
+            <h1 id="sum-title">Core Intact</h1>
+            <div class="sum-grid">
+              <div><span class="k">MINERALS</span><span class="v" id="sum-minerals">0</span></div>
+              <div><span class="k">BEST CHAIN</span><span class="v" id="sum-chain">0</span></div>
+              <div><span class="k">DEPTH</span><span class="v" id="sum-depth">0%</span></div>
+              <div><span class="k">CORE</span><span class="v" id="sum-core">INTACT</span></div>
+            </div>
+            <div class="sum-actions">
+              <button type="button" id="btn-again" class="btn primary">DROP AGAIN</button>
+              <button type="button" id="btn-new" class="btn">NEW PLANET</button>
+            </div>
+            <div class="sum-note">Same planet keeps this seed. New planet rolls the next seed.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>
