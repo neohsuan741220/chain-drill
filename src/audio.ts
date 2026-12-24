@@ -5,23 +5,26 @@ export class GameAudio {
   private master: GainNode | null = null;
   muted = false;
   unlocked = false;
+  private voices = 0;
+  private noiseBuffer: AudioBuffer | null = null;
   private lastBounce = 0;
   private lastDestroy = 0;
 
   unlock(): void {
     const ctx = this.ensure();
     if (!ctx) return;
-    if (ctx.state === "suspended") {
-      void ctx.resume();
+    if (ctx.state !== "running") {
+      void ctx.resume().catch(() => {});
     }
-    this.unlocked = ctx.state === "running" || ctx.state === "suspended";
     // iOS sometimes needs a silent tick
-    if (this.master) {
+    if (this.master && this.voices < 12) {
+      this.voices++;
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
       g.gain.value = 0.0001;
       osc.connect(g);
       g.connect(this.master);
+      osc.onended = () => { this.voices--; osc.disconnect(); g.disconnect(); };
       osc.start();
       osc.stop(ctx.currentTime + 0.02);
     }
@@ -34,7 +37,7 @@ export class GameAudio {
   }
 
   resumeIfNeeded(): void {
-    if (this.ctx && this.ctx.state === "suspended") void this.ctx.resume();
+    if (this.ctx && this.ctx.state !== "running") void this.ctx.resume().catch(() => {});
   }
 
   drop(): void {
@@ -87,7 +90,11 @@ export class GameAudio {
     this.ctx = new AC();
     this.master = this.ctx.createGain();
     this.master.gain.value = this.muted ? 0 : 0.22;
-    this.master.connect(this.ctx.destination);
+    const compressor = this.ctx.createDynamicsCompressor();
+    compressor.threshold.value = -18;
+    compressor.ratio.value = 6;
+    this.master.connect(compressor);
+    compressor.connect(this.ctx.destination);
     return this.ctx;
   }
 
@@ -99,7 +106,8 @@ export class GameAudio {
     slideTo: number,
   ): void {
     const ctx = this.ensure();
-    if (!ctx || !this.master || this.muted) return;
+    if (!ctx || !this.master || this.muted || this.voices >= 12) return;
+    this.voices++;
     const t = ctx.currentTime;
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
@@ -110,19 +118,22 @@ export class GameAudio {
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     osc.connect(g);
     g.connect(this.master);
+    osc.onended = () => { this.voices--; osc.disconnect(); g.disconnect(); };
     osc.start(t);
     osc.stop(t + dur + 0.02);
   }
 
   private noise(dur: number, vol: number, cutoff: number): void {
     const ctx = this.ensure();
-    if (!ctx || !this.master || this.muted) return;
-    const n = Math.floor(ctx.sampleRate * dur);
-    const buffer = ctx.createBuffer(1, n, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < n; i++) data[i] = Math.random() * 2 - 1;
+    if (!ctx || !this.master || this.muted || this.voices >= 12) return;
+    this.voices++;
+    if (!this.noiseBuffer) {
+      this.noiseBuffer = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * 0.5), ctx.sampleRate);
+      const data = this.noiseBuffer.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    }
     const src = ctx.createBufferSource();
-    src.buffer = buffer;
+    src.buffer = this.noiseBuffer;
     const filter = ctx.createBiquadFilter();
     filter.type = "lowpass";
     filter.frequency.value = cutoff;
@@ -133,6 +144,8 @@ export class GameAudio {
     src.connect(filter);
     filter.connect(g);
     g.connect(this.master);
+    src.onended = () => { this.voices--; src.disconnect(); filter.disconnect(); g.disconnect(); };
     src.start(t);
+    src.stop(t + dur);
   }
 }

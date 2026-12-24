@@ -1,10 +1,11 @@
 import "./style.css";
 import { GameAudio } from "./audio";
 import { Renderer } from "./render";
-import { TICK_DT } from "./sim/constants";
+import { FixedStepper } from "./sim/stepper";
+import { readBest, readSetting, saveSetting } from "./storage";
 import { World } from "./sim/world";
 
-type Phase = "aim" | "run" | "summary";
+type Phase = "aim" | "run" | "climax" | "summary";
 
 const DEFAULT_SEED = 2048;
 
@@ -28,11 +29,12 @@ async function boot(): Promise<void> {
   let seed = readSeed();
   let world = new World(seed);
   let phase: Phase = "aim";
-  let acc = 0;
+  const stepper = new FixedStepper();
+  let climaxRemaining = 0;
   let last = performance.now();
   let comboTimer = 0;
   let firstDrop = true;
-  let pointerDown = false;
+  let activePointer: number | null = null;
 
   const seedVal = $("seed-val");
   const muteBtn = $("mute-btn") as HTMLButtonElement;
@@ -42,7 +44,7 @@ async function boot(): Promise<void> {
   const legend = $("legend");
 
   const syncSeed = () => {
-    seedVal.textContent = String(seed);
+    seedVal.textContent = ["Aster", "Ember", "Vesper", "Nova", "Cinder"][seed % 5] + " " + (1 + Math.floor(seed / 5) % 99);
     const url = new URL(location.href);
     url.searchParams.set("seed", String(seed));
     history.replaceState(null, "", url);
@@ -52,14 +54,16 @@ async function boot(): Promise<void> {
     phase = next;
     renderer.showAim = next === "aim";
     summary.hidden = next !== "summary";
-    legend.style.visibility = next === "aim" ? "visible" : "hidden";
+    legend.style.opacity = next === "aim" ? "1" : "0.55";
+    document.body.dataset.phase = next;
+    $("seed-btn").toggleAttribute("disabled", next === "run" || next === "climax");
     hint.classList.toggle("hidden", next !== "aim" || !firstDrop);
   };
 
   const refreshHud = () => {
     $("stat-minerals").textContent = String(world.minerals);
     $("stat-chain").textContent = String(world.bestChain);
-    $("stat-depth").textContent = `${Math.round(world.depthPct())}%`;
+    $("stat-depth").textContent = `${Math.round(world.coreBreached ? 100 : world.depthPct())}%`;
     const energy = world.drills.reduce((m, d) => Math.max(m, d.alive ? d.energy : 0), 0);
     $("stat-energy").textContent = String(Math.max(0, Math.round(world.launched ? energy : 100)));
   };
@@ -67,19 +71,30 @@ async function boot(): Promise<void> {
   const showSummary = () => {
     const r = world.result();
     $("sum-kicker").textContent = r.coreBreached ? "PLANET CRACKED" : "RUN COMPLETE";
-    $("sum-title").textContent = r.coreBreached ? "Core Breached" : "Core Intact";
+    $("sum-title").textContent = r.coreBreached ? "Core Breached" : `${Math.ceil(100 - r.depthPct)}% from the core`;
+    summary.classList.toggle("breached", r.coreBreached);
+    const best = readBest(seed);
+    $("sum-best").textContent = r.minerals > best.minerals ? "NEW BEST · MINERALS" : `${best.minerals - r.minerals} minerals to your best`;
+    $("sum-record").textContent = `Best: ${Math.max(best.minerals, r.minerals)} minerals · chain x${Math.max(best.chain, r.bestChain)}`;
+    saveSetting(`best:${seed}`, JSON.stringify({ minerals: Math.max(best.minerals, r.minerals), chain: Math.max(best.chain, r.bestChain), depth: Math.max(best.depth, r.coreBreached ? 100 : r.depthPct) }));
     $("sum-minerals").textContent = String(r.minerals);
     $("sum-chain").textContent = String(r.bestChain);
-    $("sum-depth").textContent = `${Math.round(r.depthPct)}%`;
+    $("sum-depth").textContent = `${Math.round(r.coreBreached ? 100 : r.depthPct)}%`;
     $("sum-core").textContent = r.coreBreached ? "BREACHED" : "INTACT";
     setPhase("summary");
-    audio.end();
+    if (!r.coreBreached) audio.end();
   };
 
   const newPlanet = (nextSeed: number) => {
     seed = nextSeed >>> 0;
     world = new World(seed);
+    renderer.resetEffects();
     renderer.markPlanetDirty();
+    stepper.reset();
+    climaxRemaining = 0;
+    activePointer = null;
+    comboTimer = 0;
+    comboEl.hidden = true;
     renderer.showAim = true;
     syncSeed();
     setPhase("aim");
@@ -88,7 +103,13 @@ async function boot(): Promise<void> {
 
   const dropAgain = () => {
     world = new World(seed);
+    renderer.resetEffects();
     renderer.markPlanetDirty();
+    stepper.reset();
+    climaxRemaining = 0;
+    activePointer = null;
+    comboTimer = 0;
+    comboEl.hidden = true;
     setPhase("aim");
     refreshHud();
   };
@@ -100,7 +121,7 @@ async function boot(): Promise<void> {
     audio.drop();
     firstDrop = false;
     setPhase("run");
-    acc = 0;
+    stepper.reset();
   };
 
   const updateAimFromPointer = (clientX: number, clientY: number) => {
@@ -109,9 +130,7 @@ async function boot(): Promise<void> {
     const sy = ((clientY - rect.top) / rect.height) * renderer.app.screen.height;
     const w = renderer.screenToWorld(sx, sy);
     renderer.aimAngle = Math.atan2(w.y, w.x);
-    const radial = Math.hypot(w.x, w.y);
-    const tangent = -Math.sin(renderer.aimAngle) * w.x + Math.cos(renderer.aimAngle) * w.y;
-    renderer.entryAngle = Math.max(-0.55, Math.min(0.55, (tangent / Math.max(40, radial)) * 1.4));
+    renderer.entryAngle = 0;
   };
 
   const unlockAudio = () => {
@@ -129,57 +148,76 @@ async function boot(): Promise<void> {
   window.addEventListener("focus", () => audio.resumeIfNeeded());
 
   renderer.app.canvas.addEventListener("pointermove", (e) => {
-    if (phase !== "aim") return;
+    if (phase !== "aim" || !e.isPrimary || (activePointer !== null && activePointer !== e.pointerId)) return;
     updateAimFromPointer(e.clientX, e.clientY);
   });
   renderer.app.canvas.addEventListener("pointerdown", (e) => {
-    if (phase !== "aim") return;
-    pointerDown = true;
+    if (phase !== "aim" || e.button !== 0 || !e.isPrimary || activePointer !== null) return;
+    activePointer = e.pointerId;
+    hint.textContent = e.pointerType === "touch" ? "Drag to aim · Release to drop" : "Move / ← → to aim · Click / Space to drop";
     updateAimFromPointer(e.clientX, e.clientY);
     renderer.app.canvas.setPointerCapture(e.pointerId);
   });
   renderer.app.canvas.addEventListener("pointerup", (e) => {
-    if (!pointerDown) return;
-    pointerDown = false;
+    if (activePointer !== e.pointerId) return;
+    activePointer = null;
+    if (renderer.app.canvas.hasPointerCapture(e.pointerId)) renderer.app.canvas.releasePointerCapture(e.pointerId);
     if (phase !== "aim") return;
     updateAimFromPointer(e.clientX, e.clientY);
     launch();
   });
 
+  const cancelPointer = (e: PointerEvent) => {
+    if (activePointer === e.pointerId) activePointer = null;
+  };
+  renderer.app.canvas.addEventListener("pointercancel", cancelPointer);
+  renderer.app.canvas.addEventListener("lostpointercapture", cancelPointer);
+  renderer.app.canvas.addEventListener("contextmenu", e => e.preventDefault());
+
   $("seed-btn").addEventListener("click", (e) => {
     e.stopPropagation();
-    if (phase === "run") return;
+    if (phase === "run" || phase === "climax") return;
     newPlanet(seed + 1);
   });
   muteBtn.addEventListener("click", (e) => {
     e.stopPropagation();
     audio.setMuted(!audio.muted);
+    saveSetting("muted", String(audio.muted));
     muteBtn.textContent = audio.muted ? "SOUND OFF" : "SOUND ON";
     muteBtn.setAttribute("aria-pressed", audio.muted ? "true" : "false");
   });
   $("btn-again").addEventListener("click", (e) => {
     e.stopPropagation();
-    dropAgain();
+    if (phase === "summary") dropAgain();
   });
   $("btn-new").addEventListener("click", (e) => {
     e.stopPropagation();
-    newPlanet(seed + 1);
+    if (phase === "summary") newPlanet(seed + 1);
   });
 
   window.addEventListener("keydown", (e) => {
-    if (e.code === "Space") {
+    if (e.target instanceof HTMLElement && e.target.closest("button")) return;
+    if (e.repeat && e.code !== "ArrowLeft" && e.code !== "ArrowRight") { e.preventDefault(); return; }
+    if ((e.code === "ArrowLeft" || e.code === "ArrowRight") && phase === "aim") {
+      e.preventDefault();
+      renderer.aimAngle += e.code === "ArrowLeft" ? -Math.PI / 48 : Math.PI / 48;
+      renderer.entryAngle = 0;
+    } else if (e.code === "Space") {
       e.preventDefault();
       if (phase === "aim") launch();
       else if (phase === "summary") dropAgain();
     } else if (e.key === "m" || e.key === "M") {
       muteBtn.click();
     } else if (e.key === "n" || e.key === "N") {
-      if (phase !== "run") newPlanet(seed + 1);
+      if (phase === "aim" || phase === "summary") newPlanet(seed + 1);
     } else if (e.key === "r" || e.key === "R") {
       if (phase === "summary") dropAgain();
     }
   });
 
+  audio.setMuted(readSetting("muted") === "true");
+  muteBtn.textContent = audio.muted ? "SOUND OFF" : "SOUND ON";
+  muteBtn.setAttribute("aria-pressed", String(audio.muted));
   syncSeed();
   setPhase("aim");
   refreshHud();
@@ -195,8 +233,7 @@ async function boot(): Promise<void> {
     }
 
     if (phase === "run") {
-      acc += dt;
-      while (acc >= TICK_DT) {
+      stepper.advance(dt, () => {
         world.tick();
         const fx = renderer.consume(world.events);
         for (const ev of world.events) {
@@ -212,14 +249,18 @@ async function boot(): Promise<void> {
           comboEl.textContent = `CHAIN x${fx.combo}`;
           comboTimer = 0.55;
         }
-        acc -= TICK_DT;
         if (world.ended) {
-          acc = 0;
-          showSummary();
-          break;
+          climaxRemaining = world.coreBreached ? 1.5 : 0.55;
+          setPhase("climax");
         }
-      }
+        return !world.ended;
+      });
       refreshHud();
+    }
+
+    else if (phase === "climax") {
+      climaxRemaining -= rawDt;
+      if (climaxRemaining <= 0) showSummary();
     }
 
     if (comboTimer > 0) {
@@ -231,11 +272,14 @@ async function boot(): Promise<void> {
     requestAnimationFrame(loop);
   };
 
+  renderer.draw(world, 0);
+  $("loading").hidden = true;
   requestAnimationFrame(loop);
 
-  (window as unknown as { __CHAIN_DRILL__?: unknown }).__CHAIN_DRILL__ = {
+  if (import.meta.env.DEV || new URLSearchParams(location.search).get("debug") === "1") (window as unknown as { __CHAIN_DRILL__?: unknown }).__CHAIN_DRILL__ = {
     getWorld: () => world,
     getPhase: () => phase,
+    getLayout: () => ({ cx: renderer.cx, cy: renderer.cy, diameter: renderer.scale * 200 }),
     launchAt: (dropAngle: number, entryAngle = 0) => {
       renderer.aimAngle = dropAngle;
       renderer.entryAngle = entryAngle;
@@ -247,6 +291,15 @@ async function boot(): Promise<void> {
   };
 }
 
-boot().catch((err) => {
-  console.error(err);
+boot().catch(() => {
+  const loading = $("loading");
+  loading.hidden = false;
+  loading.replaceChildren();
+  const message = document.createElement("p");
+  message.textContent = "Couldn't start Chain Drill. Please retry with WebGL enabled.";
+  const retry = document.createElement("button");
+  retry.className = "btn";
+  retry.textContent = "Retry";
+  retry.onclick = () => location.reload();
+  loading.append(message, retry);
 });

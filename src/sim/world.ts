@@ -14,7 +14,9 @@ import {
   SECTORS,
   SPLIT_ANGLE,
   TICK_DT,
+  TICK_HZ,
 } from "./constants";
+import { FixedStepper } from "./stepper";
 import { clonePlanet, generatePlanet, worldToCell } from "./planet";
 import type {
   Cell,
@@ -28,6 +30,7 @@ import type {
 export class World {
   readonly seed: number;
   planet: Planet;
+  planetRevision = 0;
   drills: Drill[] = [];
   events: SimEvent[] = [];
   minerals = 0;
@@ -41,9 +44,9 @@ export class World {
   time = 0;
   dropAngle = 0;
   entryAngle = 0;
-  private acc = 0;
+  private stepper = new FixedStepper();
   private nextDrillId = 1;
-  private chainQueue: Cell[] = [];
+  private chainQueue: { cell: Cell; tick: number }[] = [];
   private chainIdle = 0;
 
   constructor(seed: number) {
@@ -53,6 +56,7 @@ export class World {
 
   resetSamePlanet(): void {
     this.planet = generatePlanet(this.seed);
+    this.planetRevision = 0;
     this.drills = [];
     this.events = [];
     this.minerals = 0;
@@ -64,7 +68,7 @@ export class World {
     this.launched = false;
     this.ticks = 0;
     this.time = 0;
-    this.acc = 0;
+    this.stepper.reset();
     this.nextDrillId = 1;
     this.chainQueue = [];
     this.chainIdle = 0;
@@ -95,16 +99,10 @@ export class World {
   /** Advance by a display-frame delta; simulation itself uses a fixed tick. */
   advance(frameDt: number): void {
     if (!this.launched || this.ended) return;
-    const dt = Math.min(Math.max(frameDt, 0), 0.1);
-    this.acc += dt;
-    while (this.acc + 1e-12 >= TICK_DT) {
+    this.stepper.advance(frameDt, () => {
       this.tick();
-      this.acc -= TICK_DT;
-      if (this.ended) {
-        this.acc = 0;
-        break;
-      }
-    }
+      return !this.ended;
+    });
   }
 
   tick(): void {
@@ -114,19 +112,19 @@ export class World {
     this.time = this.ticks * TICK_DT;
 
     for (const drill of this.drills) {
-      if (!drill.alive) continue;
+      if (!drill.alive || this.coreBreached || this.ticks > MAX_RUN_TICKS) continue;
       this.stepDrill(drill);
     }
 
     this.resolveChains();
 
-    if (this.coreBreached) {
+    if (this.coreBreached && this.chainQueue.length === 0) {
       this.finish();
       return;
     }
 
     const anyAlive = this.drills.some((d) => d.alive && d.energy > 0);
-    if (!anyAlive || this.ticks >= MAX_RUN_TICKS) {
+    if ((!anyAlive || this.ticks >= MAX_RUN_TICKS) && this.chainQueue.length === 0) {
       this.finish();
     }
   }
@@ -150,29 +148,12 @@ export class World {
   }
 
   hash(): string {
-    const parts: number[] = [
-      this.ticks,
-      this.minerals,
-      this.bestChain,
-      Math.round(this.maxDepth * 1000),
-      this.coreBreached ? 1 : 0,
-      this.ended ? 1 : 0,
-    ];
-    for (const d of this.drills) {
-      parts.push(
-        d.id,
-        Math.round(d.x * 1000),
-        Math.round(d.y * 1000),
-        Math.round(d.vx * 1000),
-        Math.round(d.vy * 1000),
-        Math.round(d.energy * 1000),
-        d.alive ? 1 : 0,
-      );
-    }
-    for (const c of this.planet.cells) {
-      parts.push(c.destroyed ? 1 : 0, Math.round(c.hp * 100), c.crystalLive ? 1 : 0);
-    }
-    return parts.join(",");
+    return JSON.stringify({
+      ticks: this.ticks, minerals: this.minerals, chain: this.chain,
+      bestChain: this.bestChain, maxDepth: this.maxDepth, coreBreached: this.coreBreached,
+      ended: this.ended, drills: this.drills, cells: this.planet.cells,
+      queue: this.chainQueue, chainIdle: this.chainIdle, nextDrillId: this.nextDrillId,
+    });
   }
 
   snapshotPlanet(): Planet {
@@ -198,8 +179,10 @@ export class World {
       speed,
       penetration,
       alive: true,
-      splitUsed: false,
+      splitReadyTick: 0,
       hitCooldown: 0,
+      lastCutTick: this.ticks,
+      lastRecoveryTick: this.ticks,
     };
   }
 
@@ -212,6 +195,12 @@ export class World {
     }
 
     const r = Math.hypot(drill.x, drill.y);
+    // The motor retries inward after half a second without cutting a cell.
+    if (r > 0.001 && r <= PLANET_R && this.ticks - Math.max(drill.lastCutTick, drill.lastRecoveryTick) >= TICK_HZ / 2) {
+      drill.vx = -drill.x / r * drill.speed;
+      drill.vy = -drill.y / r * drill.speed;
+      drill.lastRecoveryTick = this.ticks;
+    }
     if (r > 0.001) {
       const inv = 1 / r;
       const g = r > PLANET_R ? GRAVITY * 1.6 : r < 40 ? GRAVITY * 1.35 : GRAVITY;
@@ -231,7 +220,7 @@ export class World {
     }
 
     const spd = Math.hypot(drill.vx, drill.vy);
-    if (spd > 0.001) {
+    if (spd > 0.001 && drill.vx * drill.x + drill.vy * drill.y < 0) {
       const target = drill.speed;
       const scale = target / spd;
       drill.vx *= 0.88 + 0.12 * scale;
@@ -288,8 +277,9 @@ export class World {
       if (cell.destroyed) continue;
       if (!overlapsCell(drill.x, drill.y, cell)) continue;
       cell.hp -= dmg;
+      this.planetRevision++;
       if (cell.hp <= 0) {
-        this.destroyCell(cell, true);
+        this.destroyCell(cell, drill);
       } else if (!blocked || cell.hp > blocked.hp) {
         blocked = cell;
       }
@@ -300,21 +290,25 @@ export class World {
       blocked = cellHere;
     }
 
-    // Soft crust always yields; denser layers bounce until carved or boosted.
+    // Soft crust yields; hard walls keep taking impacts until fully carved.
     if (blocked && drill.hitCooldown <= 0) {
       const innerMantle = blocked.layer === "mantle" && blocked.ring < 4;
       const hard =
-        blocked.layer !== "crust" &&
-        !innerMantle &&
-        blocked.hp > blocked.maxHp * 0.22;
-      if (hard) this.bounce(drill, blocked);
+        blocked.layer !== "crust" && !innerMantle;
+      if (hard) {
+        // Each cutter impact chips the wall even when rebound speed is tiny.
+        blocked.hp -= drill.penetration * 1.7;
+        this.planetRevision++;
+        if (blocked.hp <= 0) this.destroyCell(blocked, drill);
+        else this.bounce(drill, blocked);
+      }
     }
 
-    if (cellHere?.crystalLive) {
+    if (cellHere && (cellHere.crystalLive || this.chainQueue.some((item) => item.cell === cellHere))) {
       this.queueCrystal(cellHere, drill);
     } else {
       for (const cell of nearby) {
-        if (cell.crystalLive && overlapsCell(drill.x, drill.y, cell)) {
+        if ((cell.crystalLive || this.chainQueue.some((item) => item.cell === cell)) && overlapsCell(drill.x, drill.y, cell)) {
           this.queueCrystal(cell, drill);
           break;
         }
@@ -326,20 +320,29 @@ export class World {
     const r = Math.hypot(drill.x, drill.y) || 1;
     let nx = drill.x / r;
     let ny = drill.y / r;
-    const toCellX = cell.cx - drill.x;
-    const toCellY = cell.cy - drill.y;
-    const cl = Math.hypot(toCellX, toCellY);
-    if (cl > 0.001) {
-      nx = -toCellX / cl;
-      ny = -toCellY / cl;
+    // Choose the closest polar cell face at the previous position.
+    const px = drill.x - drill.vx * TICK_DT;
+    const py = drill.y - drill.vy * TICK_DT;
+    const pr = Math.hypot(px, py);
+    let distance = Math.abs(pr - cell.outerR);
+    if (Math.abs(pr - cell.innerR) < distance) {
+      distance = Math.abs(pr - cell.innerR);
+      nx = -nx;
+      ny = -ny;
+    }
+    for (const [angle, sign] of [[cell.a0, -1], [cell.a1, 1]]) {
+      if (angle === undefined || sign === undefined) continue;
+      const faceDistance = Math.abs(-Math.sin(angle) * px + Math.cos(angle) * py);
+      if (faceDistance < distance && px * Math.cos(angle) + py * Math.sin(angle) > 0) {
+        distance = faceDistance;
+        nx = -Math.sin(angle) * sign;
+        ny = Math.cos(angle) * sign;
+      }
     }
     const vn = drill.vx * nx + drill.vy * ny;
     if (vn < 0) {
       drill.vx -= 1.38 * vn * nx;
       drill.vy -= 1.38 * vn * ny;
-    } else {
-      drill.vx += nx * 6;
-      drill.vy += ny * 6;
     }
     drill.x += nx * 0.4;
     drill.y += ny * 0.4;
@@ -348,9 +351,11 @@ export class World {
     this.events.push({ type: "bounce", x: drill.x, y: drill.y });
   }
 
-  private destroyCell(cell: Cell, _fromDrill: boolean): void {
+  private destroyCell(cell: Cell, drill: Drill | null): void {
     if (cell.destroyed) return;
     cell.destroyed = true;
+    if (drill) drill.lastCutTick = this.ticks;
+    this.planetRevision++;
     cell.hp = 0;
     this.minerals += cell.minerals;
     this.events.push({
@@ -361,14 +366,21 @@ export class World {
       minerals: cell.minerals,
     });
     if (cell.crystalLive) {
-      this.queueCrystal(cell, null);
+      this.queueCrystal(cell, drill);
     }
   }
 
-  private queueCrystal(cell: Cell, _drill: Drill | null): void {
-    if (!cell.crystalLive || !cell.crystal) return;
+  private queueCrystal(cell: Cell, drill: Drill | null): void {
+    if (!cell.crystal) return;
+    const queued = this.chainQueue.find((item) => item.cell === cell);
+    if (queued) {
+      if (drill) queued.tick = this.ticks;
+      return;
+    }
+    if (!cell.crystalLive) return;
     cell.crystalLive = false;
-    this.chainQueue.push(cell);
+    this.planetRevision++;
+    this.chainQueue.push({ cell, tick: this.ticks + (drill ? 0 : 8) });
   }
 
   private resolveChains(): void {
@@ -378,33 +390,25 @@ export class World {
       return;
     }
     this.chainIdle = 0;
-    let guard = 0;
-    while (this.chainQueue.length > 0 && guard++ < 80) {
-      const batch = this.chainQueue;
-      this.chainQueue = [];
-      for (const cell of batch) {
-        this.chain += 1;
-        if (this.chain > this.bestChain) this.bestChain = this.chain;
-        const kind = cell.crystal ?? "blast";
-        this.events.push({
-          type: "crystal",
-          x: cell.cx,
-          y: cell.cy,
-          kind,
-          chain: this.chain,
-        });
-        this.minerals += 18 + this.chain * 4;
-        if (kind === "blast") {
-          this.explode(cell.cx, cell.cy, BLAST_RADIUS);
-        } else if (kind === "split") {
-          const owner = this.nearestDrill(cell.cx, cell.cy);
-          if (owner) this.applySplit(owner);
-          this.explode(cell.cx, cell.cy, BLAST_RADIUS * 0.45);
-        } else {
-          const owner = this.nearestDrill(cell.cx, cell.cy);
-          if (owner) this.applyBoost(owner, cell);
-          this.explode(cell.cx, cell.cy, BLAST_RADIUS * 0.4);
-        }
+    const batch = this.chainQueue.filter((item) => item.tick <= this.ticks);
+    this.chainQueue = this.chainQueue.filter((item) => item.tick > this.ticks);
+    for (const { cell } of batch) {
+      this.chain += 1;
+      this.bestChain = Math.max(this.bestChain, this.chain);
+      const kind = cell.crystal ?? "blast";
+      const minerals = 18 + this.chain * 4;
+      this.events.push({ type: "crystal", x: cell.cx, y: cell.cy, kind, chain: this.chain, minerals });
+      this.minerals += minerals;
+      if (kind === "blast") {
+        this.explode(cell.cx, cell.cy, BLAST_RADIUS);
+      } else if (kind === "split") {
+        const owner = this.nearestDrill(cell.cx, cell.cy);
+        if (owner) this.applySplit(owner);
+        this.explode(cell.cx, cell.cy, BLAST_RADIUS * 0.45);
+      } else {
+        const owner = this.nearestDrill(cell.cx, cell.cy);
+        if (owner) this.applyBoost(owner, cell);
+        this.explode(cell.cx, cell.cy, BLAST_RADIUS * 0.4);
       }
     }
   }
@@ -419,21 +423,25 @@ export class World {
       if (dx * dx + dy * dy > r2) continue;
       if (!cell.destroyed) {
         cell.hp -= 120;
-        if (cell.hp <= 0) this.destroyCell(cell, false);
+        this.planetRevision++;
+        if (cell.hp <= 0) this.destroyCell(cell, null);
       }
-      if (cell.crystalLive) this.queueCrystal(cell, this.nearestDrill(cell.cx, cell.cy));
+      if (cell.crystalLive) this.queueCrystal(cell, null);
     }
     const coreDist = Math.hypot(x, y);
-    if (coreDist < CORE_R + radius * 0.7) {
+    if (!this.coreBreached && coreDist < CORE_R + radius * 0.7) {
       this.coreBreached = true;
       this.events.push({ type: "core" });
     }
   }
 
   private applySplit(drill: Drill): void {
-    if (drill.splitUsed) return;
-    if (this.drills.filter((d) => d.alive).length >= MAX_DRILLS) return;
-    drill.splitUsed = true;
+    if (drill.splitReadyTick > this.ticks || this.drills.filter((d) => d.alive).length >= MAX_DRILLS) {
+      drill.energy = Math.min(120, drill.energy + 12);
+      this.events.push({ type: "boost", x: drill.x, y: drill.y });
+      return;
+    }
+    drill.splitReadyTick = this.ticks + 30;
     const heading = Math.atan2(drill.vy, drill.vx);
     const spd = Math.max(28, Math.hypot(drill.vx, drill.vy));
     for (const sign of [-1, 1]) {
@@ -448,7 +456,7 @@ export class World {
         drill.speed,
         drill.penetration * 0.92,
       );
-      child.splitUsed = true;
+      child.splitReadyTick = this.ticks + 30;
       this.drills.push(child);
     }
     this.events.push({ type: "split", x: drill.x, y: drill.y });

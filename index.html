@@ -14,15 +14,16 @@
   <body>
     <div id="app">
       <div id="stage"></div>
+      <div id="loading" role="status">Loading Chain Drill…</div>
       <div id="hud">
         <header class="top-bar">
           <div class="brand">
             <div class="title">CHAIN DRILL</div>
-            <div class="hook">Drop one drill. Crack the core.</div>
+            <div class="hook">One drill. Crack the core.</div>
           </div>
           <div class="top-actions">
-            <button type="button" id="seed-btn" class="chip" aria-label="Cycle planet seed">
-              SEED <span id="seed-val">1</span>
+            <button type="button" id="seed-btn" class="chip" aria-label="Next planet">
+              <span id="seed-val">1</span>
             </button>
             <button type="button" id="mute-btn" class="chip" aria-pressed="false">SOUND ON</button>
           </div>
@@ -30,18 +31,18 @@
 
         <div class="stats" id="stats">
           <div class="stat"><span class="k">MINERALS</span><span class="v" id="stat-minerals">0</span></div>
-          <div class="stat"><span class="k">CHAIN</span><span class="v" id="stat-chain">0</span></div>
+          <div class="stat"><span class="k">BEST CHAIN</span><span class="v" id="stat-chain">0</span></div>
           <div class="stat"><span class="k">DEPTH</span><span class="v" id="stat-depth">0%</span></div>
           <div class="stat"><span class="k">ENERGY</span><span class="v" id="stat-energy">100</span></div>
         </div>
 
-        <div class="hint" id="hint">Move to aim · Tap to drop</div>
+        <div class="hint" id="hint">Aim at crystals · Tap to drop</div>
         <div class="combo" id="combo" hidden></div>
 
         <div class="legend" id="legend">
-          <span class="lg blast">BLAST</span>
-          <span class="lg split">SPLIT</span>
-          <span class="lg boost">BOOST</span>
+          <span class="lg blast">◆ BLAST · explode</span>
+          <span class="lg split">▲ SPLIT · +2 drills</span>
+          <span class="lg boost">⬢ BOOST · power</span>
         </div>
 
         <div class="summary" id="summary" hidden>
@@ -54,11 +55,13 @@
               <div><span class="k">DEPTH</span><span class="v" id="sum-depth">0%</span></div>
               <div><span class="k">CORE</span><span class="v" id="sum-core">INTACT</span></div>
             </div>
+            <div id="sum-best" class="sum-note"></div>
+            <div id="sum-record" class="sum-note"></div>
             <div class="sum-actions">
               <button type="button" id="btn-again" class="btn primary">DROP AGAIN</button>
               <button type="button" id="btn-new" class="btn">NEW PLANET</button>
             </div>
-            <div class="sum-note">Same planet keeps this seed. New planet rolls the next seed.</div>
+            <div class="sum-note">Try a new lane through the crystals.</div>
           </div>
         </div>
       </div>

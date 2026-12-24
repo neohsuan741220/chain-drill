@@ -279,3 +279,33 @@ body {
     margin-bottom: 28px;
   }
 }
+
+/* Reserve one compact header band; the canvas layout uses the same safe insets. */
+.stat { background: rgba(6, 10, 22, 0.94); }
+.stat .k, .chip, .hook, .lg, .sum-note, .panel-kicker { font-weight: 600; }
+.chip:disabled { opacity: .55; cursor: default; }
+.legend { position: absolute; left: 0; right: 0; margin: 0; gap: 10px; }
+.lg { border: 0; padding: 0; letter-spacing: 0; font-size: 11px; }
+.lg.blast { color: #ffa43c; }
+.combo { top: auto; bottom: 7px; font-size: 16px; }
+body[data-phase="summary"] .stats { visibility: hidden; }
+body[data-phase="summary"] .top-bar, body[data-phase="summary"] .legend { opacity: .22; }
+.breached .panel { border-color: #ffb020; box-shadow: 0 0 40px #ffb02033; }
+#sum-best { color: var(--amber); }
+#loading { position: absolute; inset: 0; z-index: 10; background: #05060d; display: grid; place-content: center; text-align: center; padding: 20px; font-size: 16px; }
+#loading[hidden] { display: none; }
+@media (orientation: landscape) {
+  .stats { position: absolute; top: calc(8px + var(--safe-t)); left: 50%; transform: translateX(-50%); gap: 4px; flex-wrap: nowrap; }
+  .stat { min-width: 58px; padding: 2px 5px; }
+  .brand .hook { display: none; }
+  .hint { position: absolute; top: calc(42px + var(--safe-t)); left: 12px; margin: 0; max-width: 180px; font-size: 11px; }
+  .combo { left: auto; right: 14px; top: calc(52px + var(--safe-t)); bottom: auto; transform: none; font-size: 14px; }
+}
+@media (orientation: portrait) {
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .stat { min-width: 0; }
+  .chip { min-height: 36px; padding: 7px; letter-spacing: 0; }
+  .brand .hook { white-space: nowrap; }
+  .hint { margin: 6px 0 0; }
+  .combo { top: 126px; bottom: auto; font-size: 16px; }
+}

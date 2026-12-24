@@ -29,8 +29,10 @@ export interface Drill {
   speed: number;
   penetration: number;
   alive: boolean;
-  splitUsed: boolean;
+  splitReadyTick: number;
   hitCooldown: number;
+  lastCutTick: number;
+  lastRecoveryTick: number;
 }
 
 export interface DropParams {
@@ -40,7 +42,7 @@ export interface DropParams {
 
 export type SimEvent =
   | { type: "destroy"; x: number; y: number; layer: Layer; minerals: number }
-  | { type: "crystal"; x: number; y: number; kind: CrystalKind; chain: number }
+  | { type: "crystal"; x: number; y: number; kind: CrystalKind; chain: number; minerals: number }
   | { type: "explode"; x: number; y: number; radius: number; chain: number }
   | { type: "split"; x: number; y: number }
   | { type: "boost"; x: number; y: number }

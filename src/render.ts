@@ -5,7 +5,7 @@ import type { World } from "./sim/world";
 
 const MAX_PARTICLES = 180;
 const MAX_SHOCKS = 18;
-const MAX_FLOATS = 16;
+const MAX_FLOATS = 5;
 
 interface Particle {
   x: number;
@@ -16,6 +16,7 @@ interface Particle {
   max: number;
   color: number;
   size: number;
+  priority: boolean;
 }
 
 interface Shock {
@@ -36,14 +37,14 @@ interface FloatNum {
 }
 
 const LAYER_COLOR: Record<string, number> = {
-  crust: 0x1ec8d4,
-  dense: 0xc44bff,
-  mantle: 0xff5a3c,
+  crust: 0x155270,
+  dense: 0x562094,
+  mantle: 0x781732,
   core: 0xffe08a,
 };
 
 const CRYSTAL_COLOR: Record<CrystalKind, number> = {
-  blast: 0xff7a3c,
+  blast: 0xffa43c,
   split: 0x3cf0ff,
   boost: 0xb6ff4a,
 };
@@ -55,7 +56,12 @@ export class Renderer {
   readonly fxLayer = new Graphics();
   readonly aimLayer = new Graphics();
   readonly drillLayer = new Graphics();
-  comboText: Text;
+  readonly coreLayer = new Graphics();
+  private floatTexts: Text[] = [];
+  private trails = new Map<number, { x: number; y: number }[]>();
+  private flash = 0;
+  private freeze = 0;
+  private hitstopBudget = 0.25;
   planetDirty = true;
   shake = 0;
   hitstop = 0;
@@ -71,21 +77,19 @@ export class Renderer {
   private stars: Array<{ x: number; y: number; s: number; a: number }> = [];
   private starGfx = new Graphics();
   private pulse = 0;
+  private planetRevision = -1;
 
   private constructor(app: Application) {
     this.app = app;
-    this.comboText = new Text({
-      text: "",
-      style: new TextStyle({
-        fontFamily: "Segoe UI, Trebuchet MS, sans-serif",
-        fontSize: 18,
-        fontWeight: "800",
-        fill: 0xffb020,
-        stroke: { color: 0x1a0c00, width: 4 },
-      }),
-    });
-    this.comboText.anchor.set(0.5);
-    this.comboText.visible = false;
+    for (let i = 0; i < MAX_FLOATS; i++) {
+      const text = new Text({ text: '', style: new TextStyle({
+        fontFamily: 'Segoe UI, sans-serif', fontSize: 14, fontWeight: '800',
+        fill: 0xffffff, stroke: { color: 0x05060d, width: 4 },
+      }) });
+      text.anchor.set(0.5);
+      text.visible = false;
+      this.floatTexts.push(text);
+    }
   }
 
   static async create(host: HTMLElement): Promise<Renderer> {
@@ -100,26 +104,31 @@ export class Renderer {
     });
     host.appendChild(app.canvas);
     const r = new Renderer(app);
-    r.root.addChild(r.starGfx, r.planetLayer, r.fxLayer, r.aimLayer, r.drillLayer, r.comboText);
+    r.root.addChild(r.starGfx, r.planetLayer, r.coreLayer, r.aimLayer, r.drillLayer, r.fxLayer, ...r.floatTexts);
     app.stage.addChild(r.root);
     r.layout();
-    r.seedStars();
-    window.addEventListener("resize", () => r.layout());
+    app.renderer.on("resize", () => r.layout());
     return r;
   }
 
   layout(): void {
     const w = this.app.screen.width;
     const h = this.app.screen.height;
-    this.cx = w * 0.5;
-    const topHud = h < 500 ? 118 : 124;
-    const botHud = h < 500 ? 46 : h > w ? 52 : 40;
-    this.cy = topHud + (h - topHud - botHud) * 0.5;
-    const padX = Math.min(w, h) < 500 ? 28 : 40;
-    const avail = Math.min(w - padX * 2, h - topHud - botHud);
-    this.scale = avail / (PLANET_R * 2.35);
-    this.comboText.x = this.cx;
-    this.comboText.y = this.cy - PLANET_R * this.scale - 18;
+    const hud = document.getElementById('hud');
+    const style = hud ? getComputedStyle(hud) : null;
+    const left = parseFloat(style?.paddingLeft ?? '10');
+    const right = parseFloat(style?.paddingRight ?? '10');
+    const top = parseFloat(style?.paddingTop ?? '8');
+    const bottom = parseFloat(style?.paddingBottom ?? '8');
+    this.cx = (w + left - right) * 0.5;
+    const landscape = w > h;
+    const topHud = (landscape ? 55 : 140) + top - 8;
+    const botHud = 32 + bottom - 8;
+    const avail = Math.min(w - left - right - 8, h - topHud - botHud);
+    this.scale = avail / (PLANET_R * 2.16);
+    this.cy = landscape ? topHud + (h - topHud - botHud) * 0.5 : topHud + avail * 0.5 + Math.min(60, (h - topHud - botHud - avail) * 0.25);
+    const legend = document.getElementById('legend');
+    if (legend) legend.style.top = `${this.cy + PLANET_R * this.scale + 20}px`;
     this.planetDirty = true;
     this.seedStars();
   }
@@ -142,10 +151,10 @@ export class Renderer {
       } else if (ev.type === "crystal") {
         combo = ev.chain;
         this.planetDirty = true;
-        this.burst(ev.x, ev.y, CRYSTAL_COLOR[ev.kind], 8, 42);
-        this.addFloat(ev.x, ev.y, `x${ev.chain}`, CRYSTAL_COLOR[ev.kind]);
-        shake = Math.max(shake, 2 + ev.chain * 0.35);
-        if (ev.chain >= 3) hitstop = Math.max(hitstop, 0.035 + ev.chain * 0.004);
+        this.burst(ev.x, ev.y, CRYSTAL_COLOR[ev.kind], 8, 42, true);
+        this.addFloat(ev.x, ev.y, `+${ev.minerals}  x${ev.chain}`, CRYSTAL_COLOR[ev.kind]);
+        shake = Math.max(shake, Math.min(12, 1 + ev.chain * 1.1));
+        if (ev.chain >= 2) hitstop = Math.max(hitstop, Math.min(0.09, 0.025 + (ev.chain - 2) * 0.009));
       } else if (ev.type === "explode") {
         this.shocks.push({
           x: ev.x,
@@ -166,34 +175,54 @@ export class Renderer {
         this.burst(ev.x, ev.y, 0xb6ff4a, 8, 30);
       } else if (ev.type === "core") {
         this.planetDirty = true;
-        this.burst(0, 0, 0xffe08a, 28, 70);
-        this.shocks.push({ x: 0, y: 0, r: 4, max: 48, life: 0.5, color: 0xfff1b0 });
+        this.burst(0, 0, 0xffe08a, 48, 130, true);
+        this.flash = 0.3;
+        this.freeze = 0.15;
+        this.shocks.push({ x: 0, y: 0, r: 4, max: 110, life: 1.2, color: 0xffffff });
+        this.shocks.push({ x: 0, y: 0, r: 4, max: 72, life: 0.9, color: 0xfff1b0 });
         shake = 10;
         hitstop = 0.12;
         this.addFloat(0, 0, "CORE", 0xffe08a);
       }
     }
+    while (this.shocks.length > MAX_SHOCKS) this.shocks.shift();
     this.shake = Math.max(this.shake, shake);
-    this.hitstop = Math.max(this.hitstop, hitstop);
+    const allowed = Math.min(hitstop, this.hitstopBudget);
+    this.hitstopBudget -= allowed;
+    this.hitstop = Math.max(this.hitstop, allowed);
     return { shake, hitstop, combo };
   }
 
   draw(world: World, dt: number): void {
     this.pulse += dt;
+    this.hitstopBudget = Math.min(0.25, this.hitstopBudget + dt * 0.25);
+    this.freeze = Math.max(0, this.freeze - dt);
     this.shake *= Math.pow(0.04, dt);
     if (this.shake < 0.05) this.shake = 0;
-    const ox = (Math.sin(this.pulse * 47) * this.shake) | 0;
-    const oy = (Math.cos(this.pulse * 39) * this.shake) | 0;
+    const ox = Math.sin(this.pulse * 47) * this.shake;
+    const oy = Math.cos(this.pulse * 39) * this.shake;
     this.root.x = ox;
     this.root.y = oy;
 
-    this.drawStars();
-    this.drawPlanet(world);
+    if (this.planetDirty || this.planetRevision !== world.planetRevision) {
+      this.drawPlanet(world);
+      this.planetRevision = world.planetRevision;
+    }
+    this.drawCoreGlow(world);
     this.planetDirty = false;
-    this.stepFx(dt);
+    if (this.freeze <= 0) this.stepFx(dt);
     this.drawFx();
     this.drawDrills(world.drills);
     this.drawAim();
+  }
+
+  resetEffects(): void {
+    this.particles = [];
+    this.shocks = [];
+    this.floats = [];
+    this.trails.clear();
+    this.hitstop = this.shake = this.flash = this.freeze = 0;
+    this.hitstopBudget = 0.25;
   }
 
   markPlanetDirty(): void {
@@ -217,6 +246,7 @@ export class Renderer {
         a: 0.25 + rnd() * 0.7,
       });
     }
+    this.drawStars();
   }
 
   private drawStars(): void {
@@ -244,16 +274,21 @@ export class Renderer {
       this.drawCell(g, cell, cx, cy, sc);
     }
 
-    this.drawCoreGlow(world);
+    for (const radius of [13, 41, 68, 100]) {
+      g.circle(cx, cy, radius * sc).stroke({ width: 1.2, color: radius > 60 ? 0x3cf0ff : 0xc85bff, alpha: 0.38 });
+    }
+    for (const cell of world.planet.cells) this.drawCrystal(g, cell, cx, cy, sc);
   }
 
   private drawCoreGlow(world: World): void {
-    const g = this.planetLayer;
+    const g = this.coreLayer;
+    g.clear();
     const sc = this.scale;
     const pulse = 0.65 + Math.sin(this.pulse * 3.2) * 0.2;
     const coreR = CORE_R * sc;
+    g.circle(this.cx, this.cy, coreR + 4 * sc).fill({ color: 0x05060d });
     if (!world.coreBreached) {
-      g.circle(this.cx, this.cy, coreR + 8 * sc).fill({ color: 0xffb020, alpha: 0.12 * pulse });
+      g.circle(this.cx, this.cy, coreR + 8 * sc).fill({ color: 0xffb020, alpha: 0.3 * pulse });
       g.circle(this.cx, this.cy, coreR).fill({ color: 0xffe08a, alpha: 0.95 });
       g.circle(this.cx, this.cy, coreR * 0.45).fill({ color: 0xffffff, alpha: 0.9 });
     } else {
@@ -270,20 +305,26 @@ export class Renderer {
     }
     const base = LAYER_COLOR[cell.layer] ?? 0xffffff;
     const hpT = cell.hp / cell.maxHp;
-    g.poly(pts).fill({ color: base, alpha: 0.28 + hpT * 0.55 });
-    g.poly(pts).stroke({ width: 1, color: 0x05060d, alpha: 0.55 });
+    g.poly(pts).fill({ color: base, alpha: 0.28 + hpT * 0.40 });
+    g.poly(pts).stroke({ width: 1, color: 0x05060d, alpha: 0.36 });
+  }
+
+  private drawCrystal(g: Graphics, cell: Cell, cx: number, cy: number, sc: number): void {
     if (cell.crystalLive && cell.crystal) {
       const x = cx + cell.cx * sc;
       const y = cy + cell.cy * sc;
       const col = CRYSTAL_COLOR[cell.crystal];
-      const s = Math.max(3.2, 4.4 * sc);
+      const s = Math.max(7, 4.6 * sc);
+      g.circle(x, y, s * 1.6).fill({ color: col, alpha: 0.16 });
+      g.circle(x, y, s * 1.15).fill({ color: 0x05060d, alpha: 0.95 });
       if (cell.crystal === "blast") {
         g.poly([x, y - s, x + s, y, x, y + s, x - s, y]).fill({ color: col, alpha: 1 });
       } else if (cell.crystal === "split") {
         g.poly([x, y - s, x + s, y + s * 0.7, x - s, y + s * 0.7]).fill({ color: col, alpha: 1 });
       } else {
-        g.circle(x, y, s * 0.85).fill({ color: col, alpha: 1 });
+        g.poly([x, y-s, x+s*0.8, y-s*0.4, x+s*0.8, y+s*0.4, x, y+s, x-s*0.8, y+s*0.4, x-s*0.8, y-s*0.4]).fill({ color: col });
       }
+      g.circle(x, y, s * 0.24).fill({ color: 0xffffff });
     }
   }
 
@@ -294,6 +335,17 @@ export class Renderer {
       if (!d.alive) continue;
       const x = this.cx + d.x * this.scale;
       const y = this.cy + d.y * this.scale;
+      const trail = this.trails.get(d.id) ?? [];
+      trail.push({ x: d.x, y: d.y });
+      if (trail.length > 10) trail.shift();
+      this.trails.set(d.id, trail);
+      for (let i = 1; i < trail.length; i++) {
+        const prev = trail[i - 1]!; const point = trail[i]!;
+        g.moveTo(this.cx + prev.x * this.scale, this.cy + prev.y * this.scale)
+          .lineTo(this.cx + point.x * this.scale, this.cy + point.y * this.scale)
+          .stroke({ width: 1 + i * 0.5, color: 0x3cf0ff, alpha: i / trail.length * 0.65 });
+      }
+      g.circle(x, y, 10 * this.scale).fill({ color: d.energy < 25 ? 0xffa43c : 0x3cf0ff, alpha: 0.15 });
       const ang = Math.atan2(d.vy, d.vx);
       const s = Math.max(5, 6.5 * this.scale);
       const c = Math.cos(ang);
@@ -318,7 +370,7 @@ export class Renderer {
     const rimX = this.cx + Math.cos(a) * PLANET_R * sc;
     const rimY = this.cy + Math.sin(a) * PLANET_R * sc;
     const heading = a + Math.PI + this.entryAngle;
-    const len = 46 * sc;
+    const len = (PLANET_R - CORE_R) * sc;
     const x2 = rimX + Math.cos(heading) * len;
     const y2 = rimY + Math.sin(heading) * len;
     g.circle(this.cx, this.cy, (PLANET_R + 12) * sc).stroke({
@@ -326,20 +378,26 @@ export class Renderer {
       color: 0x3cf0ff,
       alpha: 0.25,
     });
+    g.moveTo(rimX, rimY).lineTo(x2, y2).stroke({ width: 12 * sc, color: 0x3cf0ff, alpha: 0.08 });
     g.moveTo(rimX, rimY).lineTo(x2, y2).stroke({ width: 2, color: 0x3cf0ff, alpha: 0.95 });
     g.circle(rimX, rimY, 6).fill({ color: 0x3cf0ff, alpha: 1 });
     g.circle(rimX, rimY, 11).stroke({ width: 2, color: 0xffffff, alpha: 0.7 });
-    const ghostR = PLANET_R + 16;
-    g.circle(
-      this.cx + Math.cos(a) * ghostR * sc,
-      this.cy + Math.sin(a) * ghostR * sc,
-      5,
-    ).fill({ color: 0xffffff, alpha: 0.9 });
+    const ghostR = PLANET_R + 8;
+    const gx = this.cx + Math.cos(a) * ghostR * sc;
+    const gy = this.cy + Math.sin(a) * ghostR * sc;
+    const c = Math.cos(heading), sn = Math.sin(heading), size = 6 * sc;
+    g.poly([gx + c * size, gy + sn * size, gx - c * size - sn * size * .6, gy - sn * size + c * size * .6,
+      gx - c * size + sn * size * .6, gy - sn * size - c * size * .6]).fill({ color: 0xffffff });
   }
 
-  private burst(x: number, y: number, color: number, n: number, speed: number): void {
+  private burst(x: number, y: number, color: number, n: number, speed: number, priority = false): void {
     for (let i = 0; i < n; i++) {
-      if (this.particles.length >= MAX_PARTICLES) this.particles.shift();
+      if (this.particles.length >= MAX_PARTICLES) {
+        const disposable = this.particles.findIndex(p => !p.priority);
+        if (disposable >= 0) this.particles.splice(disposable, 1);
+        else if (priority) this.particles.shift();
+        else return;
+      }
       const a = Math.random() * Math.PI * 2;
       const sp = speed * (0.35 + Math.random() * 0.8);
       this.particles.push({
@@ -350,6 +408,7 @@ export class Renderer {
         life: 0.28 + Math.random() * 0.25,
         max: 0.5,
         color,
+        priority,
         size: 1.2 + Math.random() * 2.2,
       });
     }
@@ -361,12 +420,13 @@ export class Renderer {
   }
 
   private stepFx(dt: number): void {
+    this.flash = Math.max(0, this.flash - dt);
     for (const p of this.particles) {
       p.life -= dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
-      p.vx *= 0.96;
-      p.vy *= 0.96;
+      p.vx *= Math.pow(0.96, dt * 60);
+      p.vy *= Math.pow(0.96, dt * 60);
     }
     this.particles = this.particles.filter((p) => p.life > 0);
     for (const s of this.shocks) {
@@ -386,6 +446,7 @@ export class Renderer {
     g.clear();
     const sc = this.scale;
     for (const s of this.shocks) {
+      g.circle(this.cx + s.x * sc, this.cy + s.y * sc, s.r * sc * 0.65).fill({ color: s.color, alpha: Math.min(0.28, s.life * 0.5) });
       g.circle(this.cx + s.x * sc, this.cy + s.y * sc, s.r * sc).stroke({
         width: 2,
         color: s.color,
@@ -398,13 +459,22 @@ export class Renderer {
         alpha: Math.max(0, p.life / p.max),
       });
     }
-    // floating combo ticks drawn as small sparks; HUD combo handles the big number
-    for (const f of this.floats) {
-      g.circle(this.cx + f.x * sc, this.cy + f.y * sc, 2.2).fill({
-        color: f.color,
-        alpha: Math.max(0, f.life),
-      });
+    let previousBottom = -Infinity;
+    for (let i = 0; i < this.floatTexts.length; i++) {
+      const text = this.floatTexts[i]!;
+      const f = this.floats[i];
+      text.visible = !!f;
+      if (!f) continue;
+      text.text = f.text;
+      text.style.fill = f.color;
+      const x = Math.max(text.width / 2 + 8, Math.min(this.app.screen.width - text.width / 2 - 8, this.cx + f.x * sc));
+      const bottomLimit = this.app.screen.height - 40 - (this.floats.length - 1 - i) * (text.height + 4);
+      const y = Math.min(bottomLimit, Math.max(100 + i * (text.height + 4), this.cy + f.y * sc, previousBottom + text.height / 2 + 4));
+      text.position.set(x, y);
+      previousBottom = y + text.height / 2;
+      text.alpha = Math.min(1, f.life * 3);
     }
+    if (this.flash > 0) g.rect(0, 0, this.app.screen.width, this.app.screen.height).fill({ color: 0xffffff, alpha: this.flash * 1.4 });
   }
 }
 

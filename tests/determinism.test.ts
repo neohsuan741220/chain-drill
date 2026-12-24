@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { simulateRun, simulateRunAtHz, World } from "../src/sim/world";
+import { simulateRunAtHz, World } from "../src/sim/world";
 
 const CASES = [
+  { seed: 512, dropAngle: 5.825, entryAngle: 0 },
   { seed: 2048, dropAngle: 0.35, entryAngle: 0 },
   { seed: 2048, dropAngle: 2.1, entryAngle: 0.22 },
   { seed: 77, dropAngle: -1.4, entryAngle: -0.3 },
@@ -9,22 +10,23 @@ const CASES = [
 ];
 
 describe("fixed-timestep determinism", () => {
-  it("matches 60Hz, 144Hz, and 165Hz frame stepping for the same seed and drop", () => {
+  it("matches full precision direct ticks at 30/60/144/165/240Hz and irregular frames with hitstop", () => {
     for (const c of CASES) {
-      const a = simulateRunAtHz(c.seed, c.dropAngle, c.entryAngle, 60);
-      const b = simulateRunAtHz(c.seed, c.dropAngle, c.entryAngle, 144);
-      const d = simulateRunAtHz(c.seed, c.dropAngle, c.entryAngle, 165);
-      const direct = simulateRun(c.seed, c.dropAngle, c.entryAngle);
-
-      expect(a.hash).toBe(b.hash);
-      expect(a.hash).toBe(d.hash);
-      expect(a.result).toEqual(b.result);
-      expect(a.result).toEqual(d.result);
-      expect(a.result.ticks).toBe(direct.ticks);
-      expect(a.result.minerals).toBe(direct.minerals);
-      expect(a.result.bestChain).toBe(direct.bestChain);
-      expect(a.result.coreBreached).toBe(direct.coreBreached);
-      expect(a.result.destroyed).toBe(direct.destroyed);
+      const direct = new World(c.seed);
+      direct.launch(c);
+      while (!direct.ended) direct.tick();
+      for (const hz of [30, 60, 144, 165, 240]) {
+        const run = simulateRunAtHz(c.seed, c.dropAngle, c.entryAngle, hz);
+        expect(run.hash).toBe(direct.hash());
+        expect(run.result).toEqual(direct.result());
+      }
+      const irregular = new World(c.seed);
+      irregular.launch(c);
+      const deltas = [0, 1/240, 0.019, 0.04, 0, 1/165, 0.012, 0.1, 0];
+      let frame = 0;
+      while (!irregular.ended && frame < 10000) irregular.advance(deltas[frame++ % deltas.length]!);
+      expect(irregular.ended).toBe(true);
+      expect(irregular.hash()).toBe(direct.hash());
     }
   });
 
