@@ -6,6 +6,8 @@ import type { World } from "./sim/world";
 const MAX_PARTICLES = 180;
 const MAX_SHOCKS = 18;
 const MAX_FLOATS = 5;
+const SHIELD_R = CORE_R + 3.6;
+const SHIELD_PLATES = 12;
 
 interface Particle {
   x: number;
@@ -77,6 +79,7 @@ export class Renderer {
   private stars: Array<{ x: number; y: number; s: number; a: number }> = [];
   private starGfx = new Graphics();
   private pulse = 0;
+  private shieldHit = 0;
   private planetRevision = -1;
 
   private constructor(app: Application) {
@@ -173,6 +176,15 @@ export class Renderer {
         shake = Math.max(shake, 2.4);
       } else if (ev.type === "boost") {
         this.burst(ev.x, ev.y, 0xb6ff4a, 8, 30);
+      } else if (ev.type === "shield") {
+        this.shieldHit = 0.25;
+        if (ev.ram) this.burst(ev.x, ev.y, 0x9adfff, 10, 40, true);
+        if (ev.broken) {
+          this.burst(0, 0, 0x9adfff, 24, 70, true);
+          this.shocks.push({ x: 0, y: 0, r: SHIELD_R, max: 40, life: 0.5, color: 0x9adfff });
+          this.addFloat(0, 0, "SHIELD DOWN", 0x9adfff);
+          shake = Math.max(shake, 5);
+        }
       } else if (ev.type === "core") {
         this.planetDirty = true;
         this.burst(0, 0, 0xffe08a, 48, 130, true);
@@ -197,6 +209,7 @@ export class Renderer {
     this.pulse += dt;
     this.hitstopBudget = Math.min(0.25, this.hitstopBudget + dt * 0.25);
     this.freeze = Math.max(0, this.freeze - dt);
+    this.shieldHit = Math.max(0, this.shieldHit - dt);
     this.shake *= Math.pow(0.04, dt);
     if (this.shake < 0.05) this.shake = 0;
     const ox = Math.sin(this.pulse * 47) * this.shake;
@@ -221,7 +234,7 @@ export class Renderer {
     this.shocks = [];
     this.floats = [];
     this.trails.clear();
-    this.hitstop = this.shake = this.flash = this.freeze = 0;
+    this.hitstop = this.shake = this.flash = this.freeze = this.shieldHit = 0;
     this.hitstopBudget = 0.25;
   }
 
@@ -291,9 +304,25 @@ export class Renderer {
       g.circle(this.cx, this.cy, coreR + 8 * sc).fill({ color: 0xffb020, alpha: 0.3 * pulse });
       g.circle(this.cx, this.cy, coreR).fill({ color: 0xffe08a, alpha: 0.95 });
       g.circle(this.cx, this.cy, coreR * 0.45).fill({ color: 0xffffff, alpha: 0.9 });
+      this.drawShield(g, world.shieldPct(), sc);
     } else {
       g.circle(this.cx, this.cy, coreR + 14 * sc).fill({ color: 0xfff1b0, alpha: 0.28 });
       g.circle(this.cx, this.cy, coreR).fill({ color: 0xffffff, alpha: 1 });
+    }
+  }
+
+  /** One arc per remaining plate; the last plate only goes when the shield breaks. */
+  private drawShield(g: Graphics, pct: number, sc: number): void {
+    const plates = Math.ceil((pct / 100) * SHIELD_PLATES);
+    const step = (Math.PI * 2) / SHIELD_PLATES;
+    const color = this.shieldHit > 0 ? 0xffffff : 0x9adfff;
+    for (let i = 0; i < SHIELD_PLATES; i++) {
+      const a0 = i * step - Math.PI / 2 + 0.05;
+      const a1 = a0 + step - 0.1;
+      const r = SHIELD_R * sc;
+      g.moveTo(this.cx + Math.cos(a0) * r, this.cy + Math.sin(a0) * r)
+        .arc(this.cx, this.cy, r, a0, a1)
+        .stroke({ width: Math.max(3, 2.4 * sc), color, alpha: i < plates ? 0.95 : 0.12 });
     }
   }
 

@@ -71,7 +71,7 @@ async function boot(): Promise<void> {
   const showSummary = () => {
     const r = world.result();
     $("sum-kicker").textContent = r.coreBreached ? "PLANET CRACKED" : "RUN COMPLETE";
-    $("sum-title").textContent = r.coreBreached ? "Core Breached" : `${Math.ceil(100 - r.depthPct)}% from the core`;
+    $("sum-title").textContent = r.coreBreached ? "Core Breached" : r.shieldPct > 0 ? `Shield Held · ${Math.ceil(r.shieldPct)}% Left` : "Shield Down · Core Missed";
     summary.classList.toggle("breached", r.coreBreached);
     const best = readBest(seed);
     $("sum-best").textContent = r.minerals > best.minerals ? "NEW BEST · MINERALS" : `${best.minerals - r.minerals} minerals to your best`;
@@ -80,7 +80,7 @@ async function boot(): Promise<void> {
     $("sum-minerals").textContent = String(r.minerals);
     $("sum-chain").textContent = String(r.bestChain);
     $("sum-depth").textContent = `${Math.round(r.coreBreached ? 100 : r.depthPct)}%`;
-    $("sum-core").textContent = r.coreBreached ? "BREACHED" : "INTACT";
+    $("sum-core").textContent = r.coreBreached ? "BREACHED" : r.shieldPct > 0 ? "SHIELDED" : "EXPOSED";
     setPhase("summary");
     if (!r.coreBreached) audio.end();
   };
@@ -242,6 +242,8 @@ async function boot(): Promise<void> {
           else if (ev.type === "bounce") audio.bounce();
           else if (ev.type === "split") audio.split();
           else if (ev.type === "boost") audio.boost();
+          else if (ev.type === "shield" && ev.broken) audio.split();
+          else if (ev.type === "shield" && ev.ram) audio.bounce();
           else if (ev.type === "core") audio.core();
         }
         if (fx.combo > 0) {

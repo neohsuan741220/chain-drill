@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { World } from '../src/sim/world';
-import { MAX_DRILLS, SECTORS } from '../src/sim/constants';
+import { CORE_CONTACT_R, DRILL_START_PEN, MAX_DRILLS, SECTORS, SHIELD_HP, SHIELD_LINK_DAMAGE, SHIELD_RAM_DAMAGE } from '../src/sim/constants';
 
 function emptyWorld(seed = 1) {
   const w = new World(seed);
@@ -43,6 +43,7 @@ describe('drill mechanics', () => {
 
   it('detonates linked crystals eight ticks apart and drains fuses after a breach', () => {
     const w = emptyWorld();
+    w.shield = 0;
     // Ring 2 breaches remotely; the two next links must still finish afterwards.
     const cells = [2, 6, 10].map(r => w.planet.cells[r * SECTORS]!);
     for (const c of cells) { c.crystal = 'blast'; c.crystalLive = true; }
@@ -126,6 +127,51 @@ describe('drill mechanics', () => {
     expect(w.events.filter(e => e.type === 'crystal')).toHaveLength(0);
     expect(w.ended).toBe(true);
     expect(w.bestChain).toBe(2);
+  });
+
+  it('cannot tunnel to the core without cutting through the walls', () => {
+    // 128 / 0.5206 used to ride a sector edge to the core with four cells destroyed.
+    const w = new World(128);
+    w.launch({ dropAngle: 0.5206, entryAngle: 0 });
+    while (!w.ended && w.maxDepth < 80) w.tick();
+    expect(w.result().destroyed).toBeGreaterThan(12);
+  });
+
+  it('shatters a drill on a live shield without breaching', () => {
+    const w = emptyWorld();
+    const d = w.drills[0]!;
+    d.x = CORE_CONTACT_R - 0.5; d.y = 0; d.vx = 0; d.vy = 0;
+    w.tick();
+    expect(d.alive).toBe(false);
+    expect(w.shield).toBe(SHIELD_HP - DRILL_START_PEN * SHIELD_RAM_DAMAGE);
+    expect(w.coreBreached).toBe(false);
+    expect(w.ended).toBe(true);
+  });
+
+  it('breaches when a ram finishes the shield or the shield is already down', () => {
+    for (const shield of [0, 1]) {
+      const w = emptyWorld();
+      w.shield = shield;
+      const d = w.drills[0]!;
+      d.x = CORE_CONTACT_R - 0.5; d.y = 0; d.vx = 0; d.vy = 0;
+      w.tick();
+      expect(w.shield).toBe(0);
+      expect(w.coreBreached).toBe(true);
+    }
+  });
+
+  it('chain links damage the shield by position, and blasts cannot breach through it', () => {
+    const w = emptyWorld();
+    const cells = [2, 6, 10].map(r => w.planet.cells[r * SECTORS]!);
+    for (const c of cells) { c.crystal = 'blast'; c.crystalLive = true; }
+    const d = w.drills[0]!;
+    d.x = cells[0]!.cx; d.y = cells[0]!.cy; d.vx = 0; d.vy = 0;
+    w.tick();
+    d.energy = 0;
+    while (!w.ended) w.tick();
+    expect(w.bestChain).toBe(3);
+    expect(w.shield).toBe(SHIELD_HP - (1 + 2 + 3) * SHIELD_LINK_DAMAGE);
+    expect(w.coreBreached).toBe(false);
   });
 
 });

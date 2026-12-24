@@ -12,6 +12,7 @@ npm run dev
 - Move the pointer or finger around the planet to aim.
 - Tap, click, or press Space to drop the drill.
 - **Blast** crystals explode and chain. **Split** crystals fork the drill. **Boost** crystals restore energy and punch deeper.
+- The core is **shielded**. Every chain link damages the shield, and later links hit harder. A drill that reaches a live shield shatters for a little damage. Break the shield, then reach the core to breach it.
 - After a run, **Drop Again** keeps the same planet seed. **New Planet** rolls the next seed.
 
 ## Scripts

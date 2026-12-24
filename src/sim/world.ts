@@ -1,5 +1,6 @@
 import {
   BLAST_RADIUS,
+  CORE_CONTACT_R,
   CORE_R,
   DRILL_R,
   DRILL_START_ENERGY,
@@ -12,7 +13,12 @@ import {
   PLANET_R,
   RINGS,
   SECTORS,
+  SHIELD_HP,
+  SHIELD_LINK_DAMAGE,
+  SHIELD_RAM_DAMAGE,
   SPLIT_ANGLE,
+  STUCK_CHIP_MULT,
+  STUCK_TICKS,
   TICK_DT,
   TICK_HZ,
 } from "./constants";
@@ -37,6 +43,7 @@ export class World {
   chain = 0;
   bestChain = 0;
   maxDepth = 0;
+  shield = SHIELD_HP;
   coreBreached = false;
   ended = false;
   launched = false;
@@ -63,6 +70,7 @@ export class World {
     this.chain = 0;
     this.bestChain = 0;
     this.maxDepth = 0;
+    this.shield = SHIELD_HP;
     this.coreBreached = false;
     this.ended = false;
     this.launched = false;
@@ -138,6 +146,7 @@ export class World {
       bestChain: this.bestChain,
       depthPct: this.depthPct(),
       coreBreached: this.coreBreached,
+      shieldPct: this.shieldPct(),
       ticks: this.ticks,
       destroyed: this.planet.cells.reduce((n, c) => n + (c.destroyed ? 1 : 0), 0),
     };
@@ -147,10 +156,14 @@ export class World {
     return clamp((this.maxDepth / (PLANET_R - CORE_R)) * 100, 0, 100);
   }
 
+  shieldPct(): number {
+    return (this.shield / SHIELD_HP) * 100;
+  }
+
   hash(): string {
     return JSON.stringify({
       ticks: this.ticks, minerals: this.minerals, chain: this.chain,
-      bestChain: this.bestChain, maxDepth: this.maxDepth, coreBreached: this.coreBreached,
+      bestChain: this.bestChain, maxDepth: this.maxDepth, shield: this.shield, coreBreached: this.coreBreached,
       ended: this.ended, drills: this.drills, cells: this.planet.cells,
       queue: this.chainQueue, chainIdle: this.chainIdle, nextDrillId: this.nextDrillId,
     });
@@ -235,10 +248,11 @@ export class World {
     const depth = clamp(PLANET_R - nr, 0, PLANET_R - CORE_R);
     if (depth > this.maxDepth) this.maxDepth = depth;
 
-    if (nr < CORE_R + 5.5) {
-      this.coreBreached = true;
-      this.events.push({ type: "core" });
+    if (nr < CORE_CONTACT_R) {
+      // The drill is spent either way, so a held shield never leaves it hovering.
       drill.alive = false;
+      if (this.shield > 0) this.damageShield(drill.penetration * SHIELD_RAM_DAMAGE, drill.x, drill.y, true);
+      if (this.shield <= 0) this.breachCore();
       return;
     }
 
@@ -297,7 +311,8 @@ export class World {
         blocked.layer !== "crust" && !innerMantle;
       if (hard) {
         // Each cutter impact chips the wall even when rebound speed is tiny.
-        blocked.hp -= drill.penetration * 1.7;
+        const stuck = this.ticks - drill.lastCutTick >= STUCK_TICKS;
+        blocked.hp -= drill.penetration * 1.7 * (stuck ? STUCK_CHIP_MULT : 1);
         this.planetRevision++;
         if (blocked.hp <= 0) this.destroyCell(blocked, drill);
         else this.bounce(drill, blocked);
@@ -320,24 +335,28 @@ export class World {
     const r = Math.hypot(drill.x, drill.y) || 1;
     let nx = drill.x / r;
     let ny = drill.y / r;
-    // Choose the closest polar cell face at the previous position.
+    // Rebound off the face crossed most recently (distance / closing speed), not merely
+    // the nearest one, or drills riding a sector edge or sunk in a cell slip through.
     const px = drill.x - drill.vx * TICK_DT;
     const py = drill.y - drill.vy * TICK_DT;
     const pr = Math.hypot(px, py);
-    let distance = Math.abs(pr - cell.outerR);
-    if (Math.abs(pr - cell.innerR) < distance) {
-      distance = Math.abs(pr - cell.innerR);
-      nx = -nx;
-      ny = -ny;
-    }
+    const rx = nx;
+    const ry = ny;
+    let crossed = Infinity;
+    const consider = (fx: number, fy: number, distance: number) => {
+      const closing = -(drill.vx * fx + drill.vy * fy);
+      if (closing <= 0.001 || distance / closing >= crossed) return;
+      crossed = distance / closing;
+      nx = fx;
+      ny = fy;
+    };
+    consider(rx, ry, Math.abs(pr - cell.outerR));
+    consider(-rx, -ry, Math.abs(pr - cell.innerR));
     for (const [angle, sign] of [[cell.a0, -1], [cell.a1, 1]]) {
       if (angle === undefined || sign === undefined) continue;
+      if (px * Math.cos(angle) + py * Math.sin(angle) <= 0) continue;
       const faceDistance = Math.abs(-Math.sin(angle) * px + Math.cos(angle) * py);
-      if (faceDistance < distance && px * Math.cos(angle) + py * Math.sin(angle) > 0) {
-        distance = faceDistance;
-        nx = -Math.sin(angle) * sign;
-        ny = Math.cos(angle) * sign;
-      }
+      consider(-Math.sin(angle) * sign, Math.cos(angle) * sign, faceDistance);
     }
     const vn = drill.vx * nx + drill.vy * ny;
     if (vn < 0) {
@@ -399,6 +418,7 @@ export class World {
       const minerals = 18 + this.chain * 4;
       this.events.push({ type: "crystal", x: cell.cx, y: cell.cy, kind, chain: this.chain, minerals });
       this.minerals += minerals;
+      this.damageShield(this.chain * SHIELD_LINK_DAMAGE, cell.cx, cell.cy, false);
       if (kind === "blast") {
         this.explode(cell.cx, cell.cy, BLAST_RADIUS);
       } else if (kind === "split") {
@@ -429,10 +449,20 @@ export class World {
       if (cell.crystalLive) this.queueCrystal(cell, null);
     }
     const coreDist = Math.hypot(x, y);
-    if (!this.coreBreached && coreDist < CORE_R + radius * 0.7) {
-      this.coreBreached = true;
-      this.events.push({ type: "core" });
-    }
+    if (this.shield <= 0 && coreDist < CORE_R + radius * 0.7) this.breachCore();
+  }
+
+  private damageShield(amount: number, x: number, y: number, ram: boolean): void {
+    if (this.shield <= 0) return;
+    const damage = Math.min(this.shield, amount);
+    this.shield -= damage;
+    this.events.push({ type: "shield", x, y, damage, ram, broken: this.shield <= 0 });
+  }
+
+  private breachCore(): void {
+    if (this.coreBreached) return;
+    this.coreBreached = true;
+    this.events.push({ type: "core" });
   }
 
   private applySplit(drill: Drill): void {

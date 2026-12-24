@@ -47,6 +47,7 @@ export type SimEvent =
   | { type: "split"; x: number; y: number }
   | { type: "boost"; x: number; y: number }
   | { type: "bounce"; x: number; y: number }
+  | { type: "shield"; x: number; y: number; damage: number; ram: boolean; broken: boolean }
   | { type: "core" }
   | { type: "end" };
 
@@ -58,6 +59,7 @@ export interface RunResult {
   bestChain: number;
   depthPct: number;
   coreBreached: boolean;
+  shieldPct: number;
   ticks: number;
   destroyed: number;
 }
